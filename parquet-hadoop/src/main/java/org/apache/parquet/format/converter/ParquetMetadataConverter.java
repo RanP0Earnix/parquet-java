@@ -1513,9 +1513,8 @@ public class ParquetMetadataConverter {
     for (RowGroup rowGroup : rowGroups) {
       long totalSize = 0;
       long startIndex;
-      ColumnChunk columnChunk = rowGroup.getColumns().get(0);
       if (firstColumnWithMetadata) {
-        startIndex = getOffset(columnChunk);
+        startIndex = getMinColumnChunkOffset(rowGroup);
       } else {
         assert rowGroup.isSetFile_offset();
         assert rowGroup.isSetTotal_compressed_size();
@@ -1622,6 +1621,25 @@ public class ParquetMetadataConverter {
       return rowGroup.getFile_offset();
     }
     return getOffset(rowGroup.getColumns().get(0));
+  }
+
+  /**
+   * Returns the smallest first-page offset of the column chunks of the row group, which is where the row group
+   * starts in the file. The specification only requires {@link RowGroup#columns} to be in schema order; the column
+   * chunks themselves may be laid out in the file in any order, so the first column chunk is not necessarily the
+   * first one in the file. Column chunks without plain text metadata (encrypted columns) are skipped.
+   */
+  // Visible for testing
+  static long getMinColumnChunkOffset(RowGroup rowGroup) {
+    List<ColumnChunk> columns = rowGroup.getColumns();
+    long minOffset = getOffset(columns.get(0));
+    for (int i = 1; i < columns.size(); i++) {
+      ColumnChunk columnChunk = columns.get(i);
+      if (columnChunk.isSetMeta_data()) {
+        minOffset = Math.min(minOffset, getOffset(columnChunk));
+      }
+    }
+    return minOffset;
   }
 
   // Visible for testing

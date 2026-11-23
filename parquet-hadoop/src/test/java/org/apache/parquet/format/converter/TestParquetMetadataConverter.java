@@ -25,6 +25,7 @@ import static org.apache.parquet.format.Util.readPageHeader;
 import static org.apache.parquet.format.Util.writePageHeader;
 import static org.apache.parquet.format.converter.ParquetMetadataConverter.filterFileMetaDataByMidpoint;
 import static org.apache.parquet.format.converter.ParquetMetadataConverter.filterFileMetaDataByStart;
+import static org.apache.parquet.format.converter.ParquetMetadataConverter.getMinColumnChunkOffset;
 import static org.apache.parquet.format.converter.ParquetMetadataConverter.getOffset;
 import static org.apache.parquet.schema.LogicalTypeAnnotation.TimeUnit.MICROS;
 import static org.apache.parquet.schema.LogicalTypeAnnotation.TimeUnit.MILLIS;
@@ -648,6 +649,40 @@ public class TestParquetMetadataConverter {
     return new FileMetaData(1, schema, sizes.length, rowGroups);
   }
 
+  /**
+   * Same as {@link #metadata(long...)} but every row group has two column chunks laid out in reverse schema order:
+   * the second column chunk takes the first three quarters of the row group and the first column chunk takes the
+   * last quarter. The specification only requires the column chunk metadata to be in schema order.
+   */
+  private FileMetaData metadataWithColumnChunksInReverseOrder(long... sizes) {
+    List<SchemaElement> schema = emptyList();
+    List<RowGroup> rowGroups = new ArrayList<RowGroup>();
+    long offset = 0;
+    for (long size : sizes) {
+      long firstColumnSize = size / 4;
+      long secondColumnSize = size - firstColumnSize;
+      ColumnChunk firstColumn = columnChunk(offset + secondColumnSize, firstColumnSize);
+      ColumnChunk secondColumn = columnChunk(offset, secondColumnSize);
+      rowGroups.add(new RowGroup(List.of(firstColumn, secondColumn), size, 1));
+      offset += size;
+    }
+    return new FileMetaData(1, schema, sizes.length, rowGroups);
+  }
+
+  private ColumnChunk columnChunk(long offset, long size) {
+    ColumnChunk columnChunk = new ColumnChunk(offset);
+    columnChunk.setMeta_data(new ColumnMetaData(
+        INT32,
+        Collections.<org.apache.parquet.format.Encoding>emptyList(),
+        Collections.<String>emptyList(),
+        UNCOMPRESSED,
+        10l,
+        size * 2,
+        size,
+        offset));
+    return columnChunk;
+  }
+
   private FileMetaData filter(FileMetaData md, long start, long end) {
     return filterFileMetaDataByMidpoint(
         new FileMetaData(md), new ParquetMetadataConverter.RangeMetadataFilter(start, end));
@@ -760,6 +795,59 @@ public class TestParquetMetadataConverter {
             .initCause(e);
       }
     }
+  }
+
+  @Test
+  public void testFilterMetaDataWithColumnChunksOutOfSchemaOrder() {
+    // The first column chunk starts at 750, so a midpoint computed from it (750 + 1000 / 2) would be past the end
+    // of the file and the row group would not be assigned to any split. The row group starts at 0, so its
+    // midpoint is 500.
+    FileMetaData md = metadataWithColumnChunksInReverseOrder(1000);
+    assertThat(filter(md, 0, 1000).getRow_groups()).hasSize(1);
+    assertThat(filter(md, 0, 500).getRow_groups()).isEmpty();
+    assertThat(filter(md, 500, 1000).getRow_groups()).hasSize(1);
+
+    verifyAllFilters(metadataWithColumnChunksInReverseOrder(1000), 10);
+    verifyAllFilters(metadataWithColumnChunksInReverseOrder(1000), 999);
+    verifyAllFilters(metadataWithColumnChunksInReverseOrder(50, 50, 50), 10);
+    verifyAllFilters(metadataWithColumnChunksInReverseOrder(50, 50, 50), 25);
+    verifyAllFilters(metadataWithColumnChunksInReverseOrder(50, 50, 50), 51);
+    verifyAllFilters(metadataWithColumnChunksInReverseOrder(10, 50, 500), 110);
+    verifyAllFilters(metadataWithColumnChunksInReverseOrder(10, 50, 500), 600);
+  }
+
+  @Test
+  public void randomTestFilterMetaDataWithColumnChunksOutOfSchemaOrder() {
+    Random random = new Random(42);
+    for (int j = 0; j < 100; j++) {
+      long[] rgs = new long[random.nextInt(50)];
+      for (int i = 0; i < rgs.length; i++) {
+        rgs[i] = random.nextInt(10000) + 4; // both column chunks are non-empty
+      }
+      int splitSize = random.nextInt(10000) + 1; // 0 would lead to an infinite loop
+      try {
+        verifyAllFilters(metadataWithColumnChunksInReverseOrder(rgs), splitSize);
+      } catch (AssertionError e) {
+        throw (AssertionError)
+            new AssertionError("fail verifyAllFilters(metadataWithColumnChunksInReverseOrder("
+                    + Arrays.toString(rgs) + "), " + splitSize + ")")
+                .initCause(e);
+      }
+    }
+  }
+
+  @Test
+  public void testGetMinColumnChunkOffset() {
+    RowGroup inSchemaOrder = new RowGroup(List.of(columnChunk(4, 10), columnChunk(14, 10)), 20, 1);
+    assertThat(getMinColumnChunkOffset(inSchemaOrder)).isEqualTo(4);
+
+    RowGroup outOfSchemaOrder =
+        new RowGroup(List.of(columnChunk(24, 10), columnChunk(4, 10), columnChunk(14, 10)), 30, 1);
+    assertThat(getMinColumnChunkOffset(outOfSchemaOrder)).isEqualTo(4);
+
+    // column chunks without plain text metadata (e.g. encrypted columns) are skipped
+    RowGroup withEncryptedColumn = new RowGroup(List.of(columnChunk(14, 10), new ColumnChunk(4)), 20, 1);
+    assertThat(getMinColumnChunkOffset(withEncryptedColumn)).isEqualTo(14);
   }
 
   @Test
