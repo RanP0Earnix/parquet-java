@@ -844,10 +844,29 @@ public class TestParquetMetadataConverter {
     RowGroup outOfSchemaOrder =
         new RowGroup(List.of(columnChunk(24, 10), columnChunk(4, 10), columnChunk(14, 10)), 30, 1);
     assertThat(getMinColumnChunkOffset(outOfSchemaOrder)).isEqualTo(4);
+  }
 
-    // column chunks without plain text metadata (e.g. encrypted columns) are skipped
-    RowGroup withEncryptedColumn = new RowGroup(List.of(columnChunk(14, 10), new ColumnChunk(4)), 20, 1);
-    assertThat(getMinColumnChunkOffset(withEncryptedColumn)).isEqualTo(14);
+  @Test
+  public void testFilterMetaDataWithColumnWithoutMetadataUsesRowGroupOffset() {
+    // The second column chunk has no plain text metadata (encrypted with a column specific key) and is the first
+    // one in the file. Its offset is unknown, so the row group offsets must be used: the smallest known column
+    // chunk
+    // offset (754 and 1754) would put the first row group in the second split and the second one in none.
+    List<RowGroup> rowGroups = new ArrayList<>();
+    for (long start : new long[] {4, 1004}) {
+      RowGroup rowGroup = new RowGroup(List.of(columnChunk(start + 750, 250), new ColumnChunk(start)), 2000, 1);
+      rowGroup.setFile_offset(start);
+      rowGroup.setTotal_compressed_size(1000);
+      rowGroups.add(rowGroup);
+    }
+    FileMetaData md = new FileMetaData(1, emptyList(), 2, rowGroups);
+
+    assertThat(filter(md, 0, 1004).getRow_groups())
+        .extracting(RowGroup::getFile_offset)
+        .containsExactly(4L);
+    assertThat(filter(md, 1004, 2004).getRow_groups())
+        .extracting(RowGroup::getFile_offset)
+        .containsExactly(1004L);
   }
 
   @Test
