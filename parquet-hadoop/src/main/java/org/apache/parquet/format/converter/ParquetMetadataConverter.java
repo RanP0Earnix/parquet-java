@@ -1640,14 +1640,26 @@ public class ParquetMetadataConverter {
    * Returns the smallest first-page offset of the column chunks of the row group, which is where the row group
    * starts in the file. The specification only requires {@link RowGroup#columns} to be in schema order; the column
    * chunks themselves may be laid out in the file in any order, so the first column chunk is not necessarily the
-   * first one in the file. All column chunks must have plain text metadata.
+   * first one in the file.
+   *
+   * @throws ParquetDecodingException if the row group has no column chunks or a column chunk has no plain text
+   *     metadata
    */
   // Visible for testing
   static long getMinColumnChunkOffset(RowGroup rowGroup) {
     List<ColumnChunk> columns = rowGroup.getColumns();
-    long minOffset = getOffset(columns.get(0));
-    for (int i = 1; i < columns.size(); i++) {
-      minOffset = Math.min(minOffset, getOffset(columns.get(i)));
+    if (columns.isEmpty()) {
+      throw new ParquetDecodingException("Row group has no column chunks");
+    }
+    long minOffset = Long.MAX_VALUE;
+    for (int i = 0; i < columns.size(); i++) {
+      ColumnChunk columnChunk = columns.get(i);
+      if (!columnChunk.isSetMeta_data()) {
+        throw new ParquetDecodingException(
+            "Column chunk " + i
+                + " of a row group has no plain text metadata, but all column chunks of the first row group have it");
+      }
+      minOffset = Math.min(minOffset, getOffset(columnChunk));
     }
     return minOffset;
   }

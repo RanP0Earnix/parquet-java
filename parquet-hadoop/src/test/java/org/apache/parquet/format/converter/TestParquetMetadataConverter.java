@@ -134,6 +134,7 @@ import org.apache.parquet.internal.column.columnindex.ColumnIndex;
 import org.apache.parquet.internal.column.columnindex.ColumnIndexBuilder;
 import org.apache.parquet.internal.column.columnindex.OffsetIndex;
 import org.apache.parquet.internal.column.columnindex.OffsetIndexBuilder;
+import org.apache.parquet.io.ParquetDecodingException;
 import org.apache.parquet.io.api.Binary;
 import org.apache.parquet.schema.ColumnOrder;
 import org.apache.parquet.schema.LogicalTypeAnnotation;
@@ -844,6 +845,24 @@ public class TestParquetMetadataConverter {
     RowGroup outOfSchemaOrder =
         new RowGroup(List.of(columnChunk(24, 10), columnChunk(4, 10), columnChunk(14, 10)), 30, 1);
     assertThat(getMinColumnChunkOffset(outOfSchemaOrder)).isEqualTo(4);
+
+    RowGroup withoutMetadata = new RowGroup(List.of(columnChunk(14, 10), new ColumnChunk(4)), 20, 1);
+    assertThatThrownBy(() -> getMinColumnChunkOffset(withoutMetadata))
+        .isInstanceOf(ParquetDecodingException.class)
+        .hasMessageContaining("Column chunk 1");
+
+    RowGroup withoutColumns = new RowGroup(List.of(), 0, 0);
+    assertThatThrownBy(() -> getMinColumnChunkOffset(withoutColumns)).isInstanceOf(ParquetDecodingException.class);
+  }
+
+  @Test
+  public void testFilterMetaDataFailsWhenOnlyLaterRowGroupHasColumnWithoutMetadata() {
+    // All column chunks of the first row group have metadata, so the column chunk offsets are used, but a column
+    // chunk of the second row group has none: the file is corrupted.
+    RowGroup first = new RowGroup(List.of(columnChunk(4, 500), columnChunk(504, 500)), 1000, 1);
+    RowGroup second = new RowGroup(List.of(columnChunk(1004, 500), new ColumnChunk(1504)), 1000, 1);
+    FileMetaData md = new FileMetaData(1, emptyList(), 2, List.of(first, second));
+    assertThatThrownBy(() -> filter(md, 0, 2004)).isInstanceOf(ParquetDecodingException.class);
   }
 
   @Test
