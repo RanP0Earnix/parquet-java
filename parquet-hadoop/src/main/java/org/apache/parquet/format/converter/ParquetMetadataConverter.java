@@ -1510,14 +1510,14 @@ public class ParquetMetadataConverter {
     // text
     // metadata (columns encrypted with a column specific key), their offsets are unknown, so the row group offsets
     // are used instead. Column encryption is the same in all row groups, so checking the first one is enough.
-    boolean allColumnsWithMetadata = true;
+    boolean allColumnsHaveMetadata = true;
     if (rowGroups != null && !rowGroups.isEmpty()) {
-      allColumnsWithMetadata = allColumnsWithMetadata(rowGroups.get(0));
+      allColumnsHaveMetadata = allColumnsHaveMetadata(rowGroups.get(0));
     }
     for (RowGroup rowGroup : rowGroups) {
       long totalSize = 0;
       long startIndex;
-      if (allColumnsWithMetadata) {
+      if (allColumnsHaveMetadata) {
         startIndex = getMinColumnChunkOffset(rowGroup);
       } else {
         assert rowGroup.isSetFile_offset();
@@ -1627,7 +1627,7 @@ public class ParquetMetadataConverter {
     return getOffset(rowGroup.getColumns().get(0));
   }
 
-  private static boolean allColumnsWithMetadata(RowGroup rowGroup) {
+  private static boolean allColumnsHaveMetadata(RowGroup rowGroup) {
     for (ColumnChunk columnChunk : rowGroup.getColumns()) {
       if (!columnChunk.isSetMeta_data()) {
         return false;
